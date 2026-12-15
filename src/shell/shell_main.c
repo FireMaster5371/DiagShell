@@ -74,13 +74,13 @@ static void show_boot_screen(void) {
     if (usb_xhci_present()) {
         boot_line(COLOR_OK, " OK ", "USB 3.0 XHCI CONTROLLER DETECTED");
     } else {
-        boot_line(COLOR_INFO, "INFO", "USB 3.0 XHCI CONTROLLER NOT PRESENT");
+        boot_line(COLOR_WARN, "WARN", "USB 3.0 XHCI CONTROLLER NOT PRESENT");
     }
 
     if (usb_ehci_present()) {
         boot_line(COLOR_OK, " OK ", "USB 2.0 EHCI CONTROLLER DETECTED");
     } else {
-        boot_line(COLOR_INFO, "INFO", "USB 2.0 EHCI CONTROLLER NOT PRESENT");
+        boot_line(COLOR_WARN, "WARN", "USB 2.0 EHCI CONTROLLER NOT PRESENT");
     }
 
     if (audio_hda_present()) {
