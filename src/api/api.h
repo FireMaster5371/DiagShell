@@ -1,0 +1,61 @@
+#ifndef API_H
+#define API_H
+
+/* =========================================================================
+ * api.h - The ONLY interface between the game/shell and the
+ * hardware layer. Implementations live in src/firmware/<name>/ and
+ * src/baremetal/.
+ * Nothing above this header may include firmware headers or touch hardware.
+ * ========================================================================= */
+
+#include <stdint.h>
+
+/* --- Video ------------------------------------------------------------- */
+/* Returns 1 on success, 0 if no usable display was found. */
+int       video_init(void);
+/* Screen size in pixels, as chosen by the firmware (valid after video_init) */
+uint32_t  video_width(void);
+uint32_t  video_height(void);
+/* 32-bit pixels, 0x00RRGGBB, video_width() x video_height() */
+uint32_t *video_backbuffer(void);
+/* Copies the back buffer to the screen (same size, no scaling) */
+void      video_present(void);
+
+/* --- Input ------------------------------------------------------------- */
+/* Reads pending key presses into the platform queue. Call once per frame. */
+void      input_poll(void);
+/* Pops one character from the queue. Returns 1 if *out was filled. */
+int       input_pop_char(char *out);
+
+/* --- Time -------------------------------------------------------------- */
+/* Waits until the next frame (about 60 Hz). */
+void      time_wait_frame(void);
+void      time_udelay(uint32_t us);
+
+/* --- System ------------------------------------------------------------ */
+void      system_reboot(void);
+void      system_shutdown(void);
+
+/* --- System info (read-only, gathered from firmware) ------------------- */
+#define SYSINFO_VENDOR_MAX 48
+typedef struct {
+    uint32_t gop_width;                     /* Screen mode in pixels, 0 if no GOP */
+    uint32_t gop_height;
+    uint32_t gop_pitch;                     /* Pixels per scan line */
+    uint64_t acpi_rsdp;                     /* ACPI RSDP address, 0 if not found */
+    uint32_t firmware_rev;                  /* Firmware vendor revision */
+    char     firmware_vendor[SYSINFO_VENDOR_MAX];  /* ASCII, NUL-terminated */
+    int      usb_xhci_present;              /* USB 3.0 (xHCI) controller found: 1 or 0 */
+    int      usb_ehci_present;              /* USB 2.0 (EHCI) controller found: 1 or 0 */
+    int      audio_hda_present;             /* Intel HDA audio controller found: 1 or 0 */
+} SystemInfo;
+/* Fills *out. Returns 1 on success. Call after video_init(). */
+int       system_get_info(SystemInfo *out);
+
+/* Device probes: each returns 1 if the device is present, 0 if not */
+int       usb_xhci_present(void);
+int       usb_ehci_present(void);
+int       audio_hda_present(void);
+int       keyboard_present(void);
+
+#endif

@@ -1,0 +1,47 @@
+OUTPUT_FORMAT("elf64-x86-64")
+OUTPUT_ARCH(i386:x86-64)
+ENTRY(efi_main)
+
+SECTIONS
+{
+    . = 0x0;
+
+    .pe_header : {
+        KEEP(*(.pe_header))
+        . = ALIGN(0x1000);
+    }
+
+    _text_start = .;
+    .text : {
+        *(.text .text.*)
+        *(.rodata .rodata.*)
+        *(.data .data.*)
+        *(.bss .bss.* COMMON)
+        . = ALIGN(0x1000);
+    }
+    _text_end = .;
+    _text_size = _text_end - _text_start;
+
+    _reloc_start = .;
+    .pe_reloc : {
+        KEEP(*(.pe_reloc))
+        . = ALIGN(0x1000);
+    }
+    _reloc_end = .;
+    _reloc_size = _reloc_end - _reloc_start;
+
+    _image_end = .;
+
+    /DISCARD/ : {
+        *(.comment)
+        *(.note*)
+        *(.eh_frame*)
+        *(.interp)
+        *(.dynamic)
+        *(.dynsym)
+        *(.dynstr)
+        *(.gnu.hash)
+        *(.hash)
+        *(.rela.*)
+    }
+}
