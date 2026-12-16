@@ -5,7 +5,9 @@
  * ========================================================================= */
 
 #include <stddef.h>
+#include <emmintrin.h>     /* SSE2 streaming stores (part of the x86-64 baseline) */
 #include "api.h"
+#include "memtype.h"
 #include "drivers/display/display.h"
 #include "drivers/input/input.h"
 #include "drivers/system/system.h"
@@ -67,13 +69,49 @@ uint32_t *video_backbuffer(void) {
     return g_backbuffer;
 }
 
-/* Fast row copy using 64-bit string moves (UEFI guarantees DF=0). */
+/* Method used by video_present(). Change it here if the benchmark shows that
+ * the other one is faster on the target machines. */
+#define DEFAULT_PRESENT_METHOD PRESENT_NONTEMPORAL
+
+/* Row copy using 64-bit string moves (UEFI guarantees DF=0). */
 static inline void copy_row_fast(volatile uint32_t *dst_v, const uint32_t *src, uint32_t count) {
     uint32_t *dst = (uint32_t *)dst_v;
     uint64_t qwords = count / 2U;
     __asm__ volatile("rep movsq" : "+D"(dst), "+S"(src), "+c"(qwords) : : "memory");
     if (count & 1U) {
         *dst = *src;
+    }
+}
+
+/* Row copy with SSE2 streaming stores: full 64-byte bursts that bypass the
+ * cache. This is what lets write-combining memory (the usual framebuffer
+ * mapping) reach its full speed. Falls back to rep movsq if dst is not
+ * 16-byte aligned. Call _mm_sfence() once after the last row. */
+static inline void copy_row_nt(volatile uint32_t *dst_v, const uint32_t *src, uint32_t count) {
+    uint32_t *dst = (uint32_t *)dst_v;
+    uint32_t i = 0;
+
+    if (((uintptr_t)dst & 15U) != 0U) {
+        copy_row_fast(dst_v, src, count);
+        return;
+    }
+
+    for (; i + 16U <= count; i += 16U) {
+        __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
+        __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(src + i + 4U));
+        __m128i c = _mm_loadu_si128((const __m128i *)(const void *)(src + i + 8U));
+        __m128i d = _mm_loadu_si128((const __m128i *)(const void *)(src + i + 12U));
+        _mm_stream_si128((__m128i *)(void *)(dst + i), a);
+        _mm_stream_si128((__m128i *)(void *)(dst + i + 4U), b);
+        _mm_stream_si128((__m128i *)(void *)(dst + i + 8U), c);
+        _mm_stream_si128((__m128i *)(void *)(dst + i + 12U), d);
+    }
+    for (; i + 4U <= count; i += 4U) {
+        _mm_stream_si128((__m128i *)(void *)(dst + i),
+                         _mm_loadu_si128((const __m128i *)(const void *)(src + i)));
+    }
+    for (; i < count; i++) {
+        dst[i] = src[i];
     }
 }
 
@@ -87,7 +125,7 @@ static void copy_row_swap(volatile uint32_t *dst_v, const uint32_t *src, uint32_
     }
 }
 
-void video_present(void) {
+void video_present_with(PresentMethod method) {
     uint32_t y;
 
     for (y = 0; y < g_fb_h; y++) {
@@ -95,10 +133,21 @@ void video_present(void) {
         const uint32_t *src = &g_backbuffer[y * g_fb_w];
         if (g_fb_swap_rb) {
             copy_row_swap(dst, src, g_fb_w);
+        } else if (method == PRESENT_NONTEMPORAL) {
+            copy_row_nt(dst, src, g_fb_w);
         } else {
             copy_row_fast(dst, src, g_fb_w);
         }
     }
+    _mm_sfence();   /* make the streaming stores globally visible */
+}
+
+void video_present(void) {
+    video_present_with(DEFAULT_PRESENT_METHOD);
+}
+
+const char *video_memtype_report(void) {
+    return memtype_report((uint64_t)(uintptr_t)g_fb);
 }
 
 /* ------------------------------------------------------------------ input */

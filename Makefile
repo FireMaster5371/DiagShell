@@ -24,13 +24,14 @@ CFLAGS = -ffreestanding -fno-stack-protector -fno-stack-check -fno-builtin \
          -march=x86-64-v2 -mtune=sandybridge -mno-avx -mno-avx2 -mno-fma -mno-f16c -mno-rdrnd \
            -MMD -MP \
          -Wall -Wextra -O2 \
-         -Isrc/api -Isrc/firmware/uefi -Isrc/baremetal -Isrc/shell
+         -Isrc/api -Isrc/boot -Isrc/firmware/uefi -Isrc/baremetal -Isrc/shell
 
 LDFLAGS = -nostdlib -no-pie -Wl,-T,src/boot/efi.lds
 
 SRCS = src/boot/efi_header.S \
        src/boot/efi_main.c \
        src/boot/libc_min.c \
+       src/boot/memtype.c \
        src/shell/shell_main.c \
        src/shell/console.c \
        src/shell/commands.c \

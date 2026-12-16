@@ -102,7 +102,7 @@ static void show_boot_screen(void) {
 
 static void show_banner(void) {
     console_print("UEFI Bare-Metal Diagnostic Shell v1.1\n", COLOR_OK);
-    console_print("Commands: help, sysinfo, bench, clear, reboot, exit\n", COLOR_MUTED);
+    console_print("Commands: help, sysinfo, bench, memtype, clear, reboot, exit\n", COLOR_MUTED);
     console_print("keyboard mode : ", COLOR_MUTED);
     console_print("UEFI firmware driver\n", COLOR_TEXT);
     console_putc('\n', COLOR_TEXT);

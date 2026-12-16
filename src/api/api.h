@@ -21,6 +21,16 @@ uint32_t *video_backbuffer(void);
 /* Copies the back buffer to the screen (same size, no scaling) */
 void      video_present(void);
 
+/* Diagnostics: how the back buffer is copied to the screen. video_present()
+ * uses the best method; video_present_with() lets a benchmark compare them. */
+typedef enum {
+    PRESENT_REP_MOVSQ   = 0,   /* classic string copy */
+    PRESENT_NONTEMPORAL = 1    /* SSE2 streaming stores, 64 bytes per step */
+} PresentMethod;
+void        video_present_with(PresentMethod method);
+/* Multi-line report: how the CPU maps the framebuffer (UC / WC / WB...) */
+const char *video_memtype_report(void);
+
 /* --- Input ------------------------------------------------------------- */
 /* Reads pending key presses into the platform queue. Call once per frame. */
 void      input_poll(void);
