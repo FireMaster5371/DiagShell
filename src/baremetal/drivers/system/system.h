@@ -19,6 +19,9 @@ void *drv_system_alloc_pages(uint64_t bytes);
 /* Busy-waits for 'us' microseconds */
 void  drv_system_stall_us(uint32_t us);
 
+/* Monotonic time in microseconds since the first call. Returns 0 if no timer. */
+uint64_t drv_system_time_us(void);
+
 /* Resets or powers off the machine. Neither returns. */
 void  drv_system_reset(void);
 void  drv_system_poweroff(void);

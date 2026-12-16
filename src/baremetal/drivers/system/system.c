@@ -20,6 +20,10 @@ void drv_system_stall_us(uint32_t us) {
     (void)us;
 }
 
+uint64_t drv_system_time_us(void) {
+    return 0;
+}
+
 void drv_system_reset(void) {
 }
 

@@ -1,8 +1,6 @@
 /* =========================================================================
- * commands.c - Shell commands, same set as the previous project except
- * that "exit" replaces "shutdown": it gives control back to the firmware
+ * commands.c - Shell commands. "exit" gives control back to the firmware
  * setup. Only api.h and the console are used here, never firmware headers.
- * Anything whose hardware is not yet in api.h answers "not available yet".
  * ========================================================================= */
 
 #include "api.h"
@@ -37,17 +35,11 @@ static void flush_frame(void) {
 static void cmd_help(void) {
     console_print("Commands:\n", COLOR_HEADER);
     console_print("  help     - Show available commands\n", COLOR_TEXT);
-    console_print("  sysinfo  - Display GOP, ACPI, firmware and volume info\n", COLOR_TEXT);
-    console_print("  ls       - List files in mounted FAT16/32 image\n", COLOR_TEXT);
-    console_print("  beep     - Play 440Hz test tone via Intel HDA\n", COLOR_TEXT);
+    console_print("  sysinfo  - Display GOP, ACPI, firmware and controller info\n", COLOR_TEXT);
+    console_print("  bench    - Measure screen copy speed (FPS)\n", COLOR_TEXT);
     console_print("  clear    - Clear terminal screen\n", COLOR_TEXT);
     console_print("  reboot   - Reset system\n", COLOR_TEXT);
     console_print("  exit     - Leave the shell and return to firmware setup\n", COLOR_TEXT);
-}
-
-static void not_ready(const char *name) {
-    console_print(name, COLOR_ERROR);
-    console_print(": not available yet on this layer\n", COLOR_MUTED);
 }
 
 /* "label : DETECTED" or "label : NOT FOUND" */
@@ -92,6 +84,87 @@ static void cmd_sysinfo(void) {
     detected_line("PCI USB EHCI (2.0) : ", si.usb_ehci_present);
 }
 
+#define BENCH_FRAMES  30U
+#define BENCH_MAX_US  5000000U   /* stop after 5 s on very slow screens */
+#define BENCH_TARGET_FPS 60U
+
+/* Prints a duration in microseconds as "X.Y ms" */
+static void print_ms(uint64_t us, uint32_t color) {
+    console_print_uint(us / 1000U, color);
+    console_putc('.', color);
+    console_print_uint((us % 1000U) / 100U, color);
+    console_print(" ms", color);
+}
+
+/* Display driver test: clears the back buffer and copies it to the screen
+ * several times, and times both steps. A frame costs "clear + present". */
+static void cmd_bench(void) {
+    uint32_t *buf = video_backbuffer();
+    uint32_t pixels = video_width() * video_height();
+    uint64_t fill_us = 0;
+    uint64_t present_us = 0;
+    uint64_t start;
+    uint32_t frames = 0;
+    uint32_t f;
+    uint32_t i;
+
+    console_print("--- Display Benchmark ---\n", COLOR_TITLE);
+
+    start = time_now_us();      /* first call calibrates the timer */
+    for (f = 0; f < BENCH_FRAMES; f++) {
+        uint32_t color = 0x00010101U * (f * 4U);   /* slow grey ramp, no flashing */
+        uint64_t t0 = time_now_us();
+        for (i = 0; i < pixels; i++) buf[i] = color;
+        uint64_t t1 = time_now_us();
+        video_present();
+        uint64_t t2 = time_now_us();
+
+        fill_us += t1 - t0;
+        present_us += t2 - t1;
+        frames++;
+        if (t2 - start > BENCH_MAX_US) break;
+    }
+
+    if (frames == 0 || fill_us + present_us == 0) {
+        console_print("Timer unavailable\n", COLOR_ERROR);
+        return;
+    }
+
+    {
+        uint64_t fill_avg = fill_us / frames;
+        uint64_t present_avg = present_us / frames;
+        uint64_t frame_avg = fill_avg + present_avg;
+        uint64_t fps = 1000000U / (frame_avg ? frame_avg : 1U);
+
+        console_print("Resolution        : ", COLOR_LABEL);
+        console_print_uint(video_width(), COLOR_VALUE);
+        console_putc('x', COLOR_VALUE);
+        console_print_uint(video_height(), COLOR_VALUE);
+        console_print(" (", COLOR_MUTED);
+        console_print_uint(frames, COLOR_VALUE);
+        console_print(" frames)\n", COLOR_MUTED);
+
+        console_print("Back buffer clear : ", COLOR_LABEL);
+        print_ms(fill_avg, COLOR_VALUE);
+        console_putc('\n', COLOR_TEXT);
+
+        console_print("Screen copy       : ", COLOR_LABEL);
+        print_ms(present_avg, COLOR_VALUE);
+        console_putc('\n', COLOR_TEXT);
+
+        console_print("Max frame rate    : ", COLOR_LABEL);
+        console_print_uint(fps, COLOR_VALUE);
+        console_print(" FPS\n", COLOR_VALUE);
+
+        console_print("Result            : ", COLOR_LABEL);
+        if (fps >= BENCH_TARGET_FPS) {
+            console_print("OK (60 FPS reached)\n", COLOR_VALUE);
+        } else {
+            console_print("SLOW (below 60 FPS)\n", COLOR_ERROR);
+        }
+    }
+}
+
 int shell_execute_command(const char *cmd) {
     if (!cmd || cmd[0] == '\0') return 0;
 
@@ -101,10 +174,8 @@ int shell_execute_command(const char *cmd) {
         console_clear();
     } else if (str_eq(cmd, "sysinfo")) {
         cmd_sysinfo();
-    } else if (str_eq(cmd, "ls")) {
-        not_ready("ls");
-    } else if (str_eq(cmd, "beep")) {
-        not_ready("beep");
+    } else if (str_eq(cmd, "bench")) {
+        cmd_bench();
     } else if (str_eq(cmd, "reboot")) {
         console_print("Rebooting system...\n", COLOR_ERROR);
         flush_frame();

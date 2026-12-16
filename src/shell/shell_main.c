@@ -74,13 +74,13 @@ static void show_boot_screen(void) {
     if (usb_xhci_present()) {
         boot_line(COLOR_OK, " OK ", "USB 3.0 XHCI CONTROLLER DETECTED");
     } else {
-        boot_line(COLOR_WARN, "WARN", "USB 3.0 XHCI CONTROLLER NOT PRESENT");
+        boot_line(COLOR_INFO, "INFO", "USB 3.0 XHCI CONTROLLER NOT PRESENT");
     }
 
     if (usb_ehci_present()) {
         boot_line(COLOR_OK, " OK ", "USB 2.0 EHCI CONTROLLER DETECTED");
     } else {
-        boot_line(COLOR_WARN, "WARN", "USB 2.0 EHCI CONTROLLER NOT PRESENT");
+        boot_line(COLOR_INFO, "INFO", "USB 2.0 EHCI CONTROLLER NOT PRESENT");
     }
 
     if (audio_hda_present()) {
@@ -102,7 +102,7 @@ static void show_boot_screen(void) {
 
 static void show_banner(void) {
     console_print("UEFI Bare-Metal Diagnostic Shell v1.1\n", COLOR_OK);
-    console_print("Commands: help, sysinfo, clear, reboot, exit\n", COLOR_MUTED);
+    console_print("Commands: help, sysinfo, bench, clear, reboot, exit\n", COLOR_MUTED);
     console_print("keyboard mode : ", COLOR_MUTED);
     console_print("UEFI firmware driver\n", COLOR_TEXT);
     console_putc('\n', COLOR_TEXT);

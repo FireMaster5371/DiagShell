@@ -31,6 +31,8 @@ int       input_pop_char(char *out);
 /* Waits until the next frame (about 60 Hz). */
 void      time_wait_frame(void);
 void      time_udelay(uint32_t us);
+/* Monotonic clock in microseconds. The first call takes ~50 ms (calibration). */
+uint64_t  time_now_us(void);
 
 /* --- System ------------------------------------------------------------ */
 void      system_reboot(void);

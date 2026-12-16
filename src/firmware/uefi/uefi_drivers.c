@@ -141,6 +141,28 @@ void drv_system_stall_us(uint32_t us) {
     g_bs->Stall(us);
 }
 
+/* The TSC is calibrated once against the firmware's Stall() (50 ms), then
+ * used as a clock. Needs a constant-rate TSC (all CPUs since Nehalem). */
+#define TSC_CALIBRATION_US 50000U
+
+static uint64_t g_tsc_per_us = 0;
+static uint64_t g_tsc_base = 0;
+
+static void tsc_calibrate(void) {
+    uint64_t t0 = rdtsc();
+    g_bs->Stall(TSC_CALIBRATION_US);
+    uint64_t t1 = rdtsc();
+
+    g_tsc_per_us = (t1 - t0) / TSC_CALIBRATION_US;
+    if (g_tsc_per_us == 0) g_tsc_per_us = 1;
+    g_tsc_base = t1;
+}
+
+uint64_t drv_system_time_us(void) {
+    if (g_tsc_per_us == 0) tsc_calibrate();
+    return (rdtsc() - g_tsc_base) / g_tsc_per_us;
+}
+
 void drv_system_reset(void) {
     g_st->RuntimeServices->ResetSystem(EfiResetCold, 0, 0, NULL);
 }

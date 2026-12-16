@@ -16,10 +16,13 @@ else
 $(error Unknown PLATFORM '$(PLATFORM)': use uefi or baremetal)
 endif
 
-# Target: UEFI 2.3.1+ baseline, Sandy Bridge / Ivy Bridge safe (SSE4.2, no AVX)
+# Target: UEFI 2.3.1+ baseline, Sandy Bridge / Ivy Bridge safe.
+# x86-64-v2 = SSE4.2 + POPCNT only (no AVX, AES-NI or PCLMUL, which some
+# Pentium/Celeron parts lack); -mtune keeps the scheduling tuned for Sandy Bridge.
 CFLAGS = -ffreestanding -fno-stack-protector -fno-stack-check -fno-builtin \
-         -fshort-wchar -mno-red-zone -fpie \
-         -march=sandybridge -mno-avx -mno-avx2 -mno-fma -mno-f16c -mno-rdrnd \
+         -fshort-wchar -mno-red-zone -fpie -fcf-protection=none \
+         -march=x86-64-v2 -mtune=sandybridge -mno-avx -mno-avx2 -mno-fma -mno-f16c -mno-rdrnd \
+           -MMD -MP \
          -Wall -Wextra -O2 \
          -Isrc/api -Isrc/firmware/uefi -Isrc/baremetal -Isrc/shell
 
@@ -50,12 +53,20 @@ build/obj/%.o: src/%.c
 
 $(ELF): $(OBJS) src/boot/efi.lds
 	@mkdir -p $(dir $@)
+	@# Guard: the PE relocation table is empty, so no absolute address may be
+	@# stored in the image (tables of pointers, function pointers in data...).
+	@# Such a pointer would be wrong as soon as the firmware loads the image at
+	@# another address than the linked one.
+	@if readelf -rW $(filter-out build/obj/boot/efi_header.o,$(OBJS)) | grep -E 'R_X86_64_(64|32|32S) '; then \
+		echo "ERROR: absolute relocation found (see above): pointers in static data are not allowed"; exit 1; fi
 	$(CC) $(LDFLAGS) $(OBJS) -o $@
 
 # Flat PE32+ image, as expected by the UEFI loader
 $(EFI): $(ELF)
 	@mkdir -p $(dir $@)
 	$(OBJCOPY) -O binary $< $@
+
+-include $(OBJS:.o=.d)
 
 run: all
 	qemu-system-x86_64 -bios build/OVMF.fd -drive format=raw,file=fat:rw:build/esp \

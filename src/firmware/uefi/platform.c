@@ -67,19 +67,36 @@ uint32_t *video_backbuffer(void) {
     return g_backbuffer;
 }
 
+/* Fast row copy using 64-bit string moves (UEFI guarantees DF=0). */
+static inline void copy_row_fast(volatile uint32_t *dst_v, const uint32_t *src, uint32_t count) {
+    uint32_t *dst = (uint32_t *)dst_v;
+    uint64_t qwords = count / 2U;
+    __asm__ volatile("rep movsq" : "+D"(dst), "+S"(src), "+c"(qwords) : : "memory");
+    if (count & 1U) {
+        *dst = *src;
+    }
+}
+
+/* Row copy with R/B swap for RGB framebuffers (branch hoisted out of the pixel loop). */
+static void copy_row_swap(volatile uint32_t *dst_v, const uint32_t *src, uint32_t count) {
+    uint32_t *dst = (uint32_t *)dst_v;
+    uint32_t x;
+    for (x = 0; x < count; x++) {
+        uint32_t c = src[x];
+        dst[x] = (c & 0xFF00FF00U) | ((c & 0x00FF0000U) >> 16) | ((c & 0x000000FFU) << 16);
+    }
+}
+
 void video_present(void) {
-    uint32_t x, y;
+    uint32_t y;
 
     for (y = 0; y < g_fb_h; y++) {
         volatile uint32_t *dst = &g_fb[y * g_fb_stride];
         const uint32_t *src = &g_backbuffer[y * g_fb_w];
-        for (x = 0; x < g_fb_w; x++) {
-            uint32_t c = src[x];
-            if (g_fb_swap_rb) {
-                /* RGB framebuffer: swap R and B */
-                c = (c & 0xFF00FF00U) | ((c & 0x00FF0000U) >> 16) | ((c & 0x000000FFU) << 16);
-            }
-            dst[x] = c;
+        if (g_fb_swap_rb) {
+            copy_row_swap(dst, src, g_fb_w);
+        } else {
+            copy_row_fast(dst, src, g_fb_w);
         }
     }
 }
@@ -111,6 +128,10 @@ int input_pop_char(char *out) {
 
 void time_wait_frame(void) {
     drv_system_stall_us(16667U);   /* 60 Hz */
+}
+
+uint64_t time_now_us(void) {
+    return drv_system_time_us();
 }
 
 void time_udelay(uint32_t us) {

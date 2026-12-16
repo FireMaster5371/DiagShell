@@ -16,7 +16,6 @@ SECTIONS
         *(.text .text.*)
         *(.rodata .rodata.*)
         *(.data .data.*)
-        *(.bss .bss.* COMMON)
         . = ALIGN(0x1000);
     }
     _text_end = .;
@@ -24,11 +23,24 @@ SECTIONS
 
     _reloc_start = .;
     .pe_reloc : {
+        _reloc_data_start = .;
         KEEP(*(.pe_reloc))
+        _reloc_data_end = .;
         . = ALIGN(0x1000);
     }
     _reloc_end = .;
-    _reloc_size = _reloc_end - _reloc_start;
+    _reloc_size = _reloc_end - _reloc_start;         /* size in the file (aligned) */
+    _reloc_data_size = _reloc_data_end - _reloc_data_start;  /* real size of the relocation data */
+
+    /* Zero-initialised data: lives in memory only, takes no space in the .EFI file.
+     * The firmware loader zero-fills it (VirtualSize > SizeOfRawData = 0). */
+    _bss_start = .;
+    .bss (NOLOAD) : {
+        *(.bss .bss.* COMMON)
+        . = ALIGN(0x1000);
+    }
+    _bss_end = .;
+    _bss_size = _bss_end - _bss_start;
 
     _image_end = .;
 
