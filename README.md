@@ -1,6 +1,6 @@
-# mon-jeu-baremetal
+# DiagShell 
 
-A standalone game that boots from UEFI firmware, without any third-party
+A bare-metal engine that boots from UEFI firmware, without any third-party
 operating system (neither Windows nor Linux), and manages the hardware it
 needs itself.
 
@@ -20,6 +20,3 @@ Requires GCC and binutils (WSL or Linux):
     make PLATFORM=baremetal     # once the bare-metal layer exists
     make run                    # runs QEMU + OVMF with a virtual USB keyboard
 
-## Current step
-
-**Step 0**: screen (GOP) and keyboard (ConIn). Success criterion: what you type appears on screen.
