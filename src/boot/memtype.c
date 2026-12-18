@@ -32,6 +32,24 @@ static inline void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, u
     __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(0));
 }
 
+static inline void wrmsr(uint32_t msr, uint64_t v) {
+    __asm__ volatile("wrmsr" : : "c"(msr), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)) : "memory");
+}
+
+static inline void wbinvd(void)  { __asm__ volatile("wbinvd" : : : "memory"); }
+static inline void mfence(void)  { __asm__ volatile("mfence" : : : "memory"); }
+static inline void invlpg(uint64_t a) { __asm__ volatile("invlpg (%0)" : : "r"(a) : "memory"); }
+
+static inline uint64_t irq_save(void) {
+    uint64_t f;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(f) : : "memory");
+    return f;
+}
+
+static inline void irq_restore(uint64_t f) {
+    if (f & 0x200U) __asm__ volatile("sti" : : : "memory");
+}
+
 static inline uint64_t read_cr3(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr3, %0" : "=r"(v));
@@ -87,31 +105,56 @@ static void put_hex(uint64_t v) {
 }
 
 /* ---- page walk ---------------------------------------------------------- */
-/* Returns 1 and fills *entry / *level (1 = 4 KiB, 2 = 2 MiB, 3 = 1 GiB). */
-static int page_walk(uint64_t va, uint64_t *entry, int *level) {
+/* Returns a pointer to the leaf entry that maps 'va' and fills *level
+ * (1 = 4 KiB, 2 = 2 MiB, 3 = 1 GiB), or NULL if not mapped. *rw = 1 when
+ * every level of the walk allows writes. */
+static uint64_t *page_walk_ptr(uint64_t va, int *level, int *rw) {
     const uint64_t ADDR_MASK = 0x000FFFFFFFFFF000ULL;
     uint64_t *tbl = (uint64_t *)(uintptr_t)(read_cr3() & ADDR_MASK);
+    uint64_t *ep;
     uint64_t e;
+    int w = 1;
 
-    e = tbl[(va >> 39) & 0x1FFU];
-    if (!(e & 1U)) return 0;
-
-    tbl = (uint64_t *)(uintptr_t)(e & ADDR_MASK);
-    e = tbl[(va >> 30) & 0x1FFU];
-    if (!(e & 1U)) return 0;
-    if (e & 0x80U) { *entry = e; *level = 3; return 1; }
+    ep = &tbl[(va >> 39) & 0x1FFU]; e = *ep;
+    if (!(e & 1U)) return NULL;
+    w &= (int)((e >> 1) & 1U);
 
     tbl = (uint64_t *)(uintptr_t)(e & ADDR_MASK);
-    e = tbl[(va >> 21) & 0x1FFU];
-    if (!(e & 1U)) return 0;
-    if (e & 0x80U) { *entry = e; *level = 2; return 1; }
+    ep = &tbl[(va >> 30) & 0x1FFU]; e = *ep;
+    if (!(e & 1U)) return NULL;
+    w &= (int)((e >> 1) & 1U);
+    if (e & 0x80U) { *level = 3; *rw = w; return ep; }
 
     tbl = (uint64_t *)(uintptr_t)(e & ADDR_MASK);
-    e = tbl[(va >> 12) & 0x1FFU];
-    if (!(e & 1U)) return 0;
-    *entry = e;
+    ep = &tbl[(va >> 21) & 0x1FFU]; e = *ep;
+    if (!(e & 1U)) return NULL;
+    w &= (int)((e >> 1) & 1U);
+    if (e & 0x80U) { *level = 2; *rw = w; return ep; }
+
+    tbl = (uint64_t *)(uintptr_t)(e & ADDR_MASK);
+    ep = &tbl[(va >> 12) & 0x1FFU]; e = *ep;
+    if (!(e & 1U)) return NULL;
+    w &= (int)((e >> 1) & 1U);
     *level = 1;
+    *rw = w;
+    return ep;
+}
+
+/* Returns 1 and fills *entry / *level when 'va' is mapped. */
+static int page_walk(uint64_t va, uint64_t *entry, int *level) {
+    int rw;
+    uint64_t *ep = page_walk_ptr(va, level, &rw);
+    if (!ep) return 0;
+    *entry = *ep;
     return 1;
+}
+
+/* 1 if the memory holding page-table entry 'ep' can be written. A write to a
+ * read-only table would raise a fault, which the firmware handles by
+ * stopping, so this is checked before touching anything. */
+static int entry_writable(uint64_t *ep) {
+    int level = 0, rw = 0;
+    return page_walk_ptr((uint64_t)(uintptr_t)ep, &level, &rw) != NULL && rw;
 }
 
 /* ---- MTRR lookup -------------------------------------------------------- */
@@ -224,8 +267,11 @@ const char *memtype_report(uint64_t addr) {
     }
     put_str("\n");
 
-    /* Estimate of the combined type; the two lines above are the facts. */
-    if (pat_type == T_UC || mt == T_UC) {
+    /* Estimate of the combined type (Intel SDM vol. 3, "effective memory
+     * type" table). The PAT and MTRR lines above are the facts; the real
+     * proof is the measured speed. A PAT entry of WC applies even where the
+     * MTRRs say UC: this is how device memory is normally made write-combining. */
+    if (pat_type == T_UC) {
         eff = T_UC;
     } else if (pat_type == T_WC) {
         eff = T_WC;
@@ -233,9 +279,147 @@ const char *memtype_report(uint64_t addr) {
         eff = (mt == T_WC) ? T_WC : T_UC;
     } else if (pat_type == T_WB && mt != T_NONE) {
         eff = mt;
+    } else if ((pat_type == T_WT || pat_type == T_WP) && mt == T_UC) {
+        eff = T_UC;
     } else {
         eff = pat_type;
     }
     put_str("Effective (estim.) : "); put_str(type_name(eff)); put_str("\n");
+    return g_buf;
+}
+
+
+/* ========================================================================
+ * Write-combining for the framebuffer
+ *
+ * Uncached (UC) memory turns every store into its own bus transaction
+ * (~65 ns each): ~120 MB/s. Write-combining (WC) merges stores into 64-byte
+ * bursts: several GB/s. The firmware leaves the framebuffer UC on many PCs.
+ *
+ * Method: PAT entry 4 (selected by the PAT bit of a page-table entry, which
+ * firmware page tables do not use) is programmed as WC, then the entries
+ * mapping the framebuffer get the PAT bit and PCD=PWT=0. Everything is
+ * saved so that it can be undone.
+ * ===================================================================== */
+
+#define WC_MAX_ENTRIES 4096U
+#define PTE_PWT   (1ULL << 3)
+#define PTE_PCD   (1ULL << 4)
+#define PAT_ENTRY4_SHIFT 32U
+
+static uint64_t *g_wc_ptr[WC_MAX_ENTRIES];
+static uint64_t  g_wc_old[WC_MAX_ENTRIES];
+static uint64_t  g_wc_va[WC_MAX_ENTRIES];
+static uint8_t   g_wc_level[WC_MAX_ENTRIES];
+static uint32_t  g_wc_n = 0;
+static uint64_t  g_wc_pat_old = 0;
+static int       g_wc_on = 0;
+
+static void tlb_flush_all(void) {
+    uint32_t i;
+    uint64_t cr3 = read_cr3();
+    __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    for (i = 0; i < g_wc_n; i++) invlpg(g_wc_va[i]);
+}
+
+const char *memtype_set_wc(uint64_t base, uint64_t size, int enable) {
+    uint32_t a, b, c, d;
+    uint64_t va, end, flags;
+    uint32_t i;
+    int has_mtrr;
+
+    if (!enable) {
+        if (!g_wc_on) return "Write-combining is not active";
+        flags = irq_save();
+        wbinvd();
+        for (i = 0; i < g_wc_n; i++) *g_wc_ptr[i] = g_wc_old[i];
+        tlb_flush_all();
+        wrmsr(MSR_PAT, g_wc_pat_old);
+        wbinvd();
+        mfence();
+        irq_restore(flags);
+        g_wc_on = 0;
+        g_wc_n = 0;
+        return "OK: framebuffer back to its original mapping";
+    }
+
+    if (g_wc_on) return "Write-combining is already active";
+    if (size == 0) return "Refused: no framebuffer";
+
+    cpuid(1, &a, &b, &c, &d);
+    if (!((d >> 16) & 1U)) return "Refused: this CPU has no PAT";
+    has_mtrr = (int)((d >> 12) & 1U);
+    if (read_cr4() & (1ULL << 12)) return "Refused: 5-level paging";
+
+    /* 1) Collect and check every page-table entry before changing anything */
+    g_wc_n = 0;
+    end = base + size;
+    va = base & ~0xFFFULL;
+    while (va < end) {
+        int level = 0, rw = 0;
+        uint64_t *ep = page_walk_ptr(va, &level, &rw);
+        uint64_t span, start;
+
+        if (!ep) { g_wc_n = 0; return "Refused: framebuffer not mapped"; }
+        if (level == 3) { g_wc_n = 0; return "Refused: framebuffer inside a 1 GiB page"; }
+        if (!rw || !entry_writable(ep)) { g_wc_n = 0; return "Refused: page tables are read-only"; }
+
+        span  = (level == 2) ? (2ULL << 20) : 4096ULL;
+        start = va & ~(span - 1U);
+
+        /* The entry covers [start, start+span): it must not also cover RAM */
+        if (has_mtrr) {
+            int w1, e1;
+            if (mtrr_type(start, &w1, &e1) == T_WB || mtrr_type(start + span - 1U, &w1, &e1) == T_WB) {
+                g_wc_n = 0;
+                return "Refused: mapping shares its page with normal memory";
+            }
+        }
+
+        if (g_wc_n == WC_MAX_ENTRIES) { g_wc_n = 0; return "Refused: too many pages"; }
+        g_wc_ptr[g_wc_n] = ep;
+        g_wc_old[g_wc_n] = *ep;
+        g_wc_va[g_wc_n]  = start;
+        g_wc_level[g_wc_n] = (uint8_t)level;
+        g_wc_n++;
+        va = start + span;
+    }
+
+    /* 2) Apply: caches flushed, PAT entry 4 = WC, then the entries */
+    flags = irq_save();
+    wbinvd();
+    g_wc_pat_old = rdmsr(MSR_PAT);
+    wrmsr(MSR_PAT, (g_wc_pat_old & ~(0xFFULL << PAT_ENTRY4_SHIFT)) | ((uint64_t)T_WC << PAT_ENTRY4_SHIFT));
+
+    for (i = 0; i < g_wc_n; i++) {
+        uint64_t e = g_wc_old[i];
+        /* The PAT bit is bit 7 in a 4 KiB entry and bit 12 in a 2 MiB entry
+         * (where bit 7 is "page size" and must stay set). */
+        uint64_t pat_bit = (g_wc_level[i] == 2) ? (1ULL << 12) : (1ULL << 7);
+
+        e &= ~(PTE_PWT | PTE_PCD);
+        e |= pat_bit;
+        *g_wc_ptr[i] = e;
+    }
+    tlb_flush_all();
+    wbinvd();
+    mfence();
+    irq_restore(flags);
+
+    /* 3) Verify, undo everything if the CPU did not take it */
+    if (((rdmsr(MSR_PAT) >> PAT_ENTRY4_SHIFT) & 0xFFU) != T_WC) {
+        flags = irq_save();
+        for (i = 0; i < g_wc_n; i++) *g_wc_ptr[i] = g_wc_old[i];
+        tlb_flush_all();
+        wrmsr(MSR_PAT, g_wc_pat_old);
+        wbinvd();
+        irq_restore(flags);
+        g_wc_n = 0;
+        return "Failed: PAT write not accepted, nothing changed";
+    }
+
+    g_wc_on = 1;
+    g_len = 0; g_buf[0] = '\0';
+    put_str("OK: "); put_dec(g_wc_n); put_str(" page entries now write-combining");
     return g_buf;
 }

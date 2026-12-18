@@ -21,7 +21,10 @@
 #define BLINK_FRAMES  30U
 #define BOOT_WAIT_US    3000000U /* boot log stays visible before the black screen */
 #define BLACK_SCREEN_US  500000U /* black screen between boot log and shell */
+#define BOOT_GOP_PAUSE_US  1000000U /* pause after the GOP line, so it can be read */
 #define BOOT_ACPI_PAUSE_US 1000000U /* pause after the ACPI line, so it can be read */
+#define SCREEN_MIN_MBS     600U     /* below this the screen copy is too slow */
+#define SCREEN_GOOD_MBS   2000U     /* comfortable speed for a game */
 
 static char g_cmd[CMD_MAX + 1];
 static int  g_cmd_len = 0;
@@ -57,12 +60,65 @@ static void black_screen(uint32_t us) {
     time_udelay(us);
 }
 
+/* Appends the decimal text of v to dst (no libc); returns the new end */
+static char *append_uint(char *dst, uint32_t v) {
+    char tmp[11];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v) { tmp[n++] = (char)('0' + (v % 10U)); v /= 10U; }
+    while (n) *dst++ = tmp[--n];
+    return dst;
+}
+
+static char *append_str(char *dst, const char *src) {
+    while (*src) *dst++ = *src++;
+    return dst;
+}
+
+/* Reports whether the framebuffer is write-combining and how fast the screen
+ * copy is. The measure comes first, while the screen is still black. */
+static void show_screen_speed(uint32_t mbs) {
+    char msg[96];
+    char *p;
+
+    if (video_wc_active()) {
+        boot_line(COLOR_OK, " OK ", "FRAMEBUFFER WRITE-COMBINING ACTIVE");
+    } else {
+        boot_line(COLOR_WARN, "WARN", "FRAMEBUFFER STAYS UNCACHED (SLOW)");
+        boot_line(COLOR_INFO, "INFO", video_wc_status());
+    }
+
+    p = append_str(msg, "SCREEN COPY SPEED: ");
+    p = append_uint(p, mbs);
+    p = append_str(p, " MB/S");
+    if (mbs >= SCREEN_GOOD_MBS) {
+        *p = '\0';
+        boot_line(COLOR_OK, " OK ", msg);
+    } else if (mbs >= SCREEN_MIN_MBS) {
+        p = append_str(p, " (BELOW ");
+        p = append_uint(p, SCREEN_GOOD_MBS);
+        p = append_str(p, " MB/S RECOMMENDED)");
+        *p = '\0';
+        boot_line(COLOR_INFO, "INFO", msg);
+    } else {
+        p = append_str(p, " (BELOW ");
+        p = append_uint(p, SCREEN_MIN_MBS);
+        p = append_str(p, " MB/S MINIMUM)");
+        *p = '\0';
+        boot_line(COLOR_WARN, "WARN", msg);
+    }
+}
+
 /* Each check runs in order, and its line is shown as soon as it returns */
 static void show_boot_screen(void) {
     SystemInfo si;
 
+    uint32_t screen_mbs = video_measure_mbs();
+
     system_get_info(&si);
     boot_line(COLOR_OK, " OK ", "GOP FRAMEBUFFER READY");
+    time_udelay(BOOT_GOP_PAUSE_US);
+    show_screen_speed(screen_mbs);
 
     if (si.acpi_rsdp) {
         boot_line(COLOR_OK, " OK ", "ACPI RSDP FOUND");
@@ -102,7 +158,7 @@ static void show_boot_screen(void) {
 
 static void show_banner(void) {
     console_print("UEFI Bare-Metal Diagnostic Shell v1.1\n", COLOR_OK);
-    console_print("Commands: help, sysinfo, bench, memtype, clear, reboot, exit\n", COLOR_MUTED);
+    console_print("Commands: help, sysinfo, bench, memtype, wc, clear, reboot, exit\n", COLOR_MUTED);
     console_print("keyboard mode : ", COLOR_MUTED);
     console_print("UEFI firmware driver\n", COLOR_TEXT);
     console_putc('\n', COLOR_TEXT);
@@ -138,6 +194,7 @@ void app_main(void) {
 
     if (!video_init()) {
         /* No usable display: nothing to show, give control back to firmware */
+        video_shutdown();
         return;
     }
 
@@ -154,7 +211,8 @@ void app_main(void) {
         input_poll();
         while (input_pop_char(&c)) {
             if (handle_char(c)) {
-                return;   /* "exit": back to firmware setup */
+                video_shutdown();   /* hand the framebuffer back as found */
+                return;             /* "exit": back to firmware setup */
             }
         }
 

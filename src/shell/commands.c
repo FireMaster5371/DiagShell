@@ -39,6 +39,8 @@ static void cmd_help(void) {
     console_print("  sysinfo  - Display GOP, ACPI, firmware and controller info\n", COLOR_TEXT);
     console_print("  bench    - Measure screen copy speed (MB/s)\n", COLOR_TEXT);
     console_print("  memtype  - Show how the CPU maps the framebuffer (UC/WC/WB)\n", COLOR_TEXT);
+    console_print("  wc on    - Framebuffer write-combining (already on at boot if possible)\n", COLOR_TEXT);
+    console_print("  wc off   - Restore the original framebuffer mapping\n", COLOR_TEXT);
     console_print("  clear    - Clear terminal screen\n", COLOR_TEXT);
     console_print("  reboot   - Reset system\n", COLOR_TEXT);
     console_print("  exit     - Leave the shell and return to firmware setup\n", COLOR_TEXT);
@@ -88,6 +90,7 @@ static void cmd_sysinfo(void) {
 
 #define BENCH_FRAMES  30U
 #define BENCH_MAX_US  2000000U   /* each test stops after 2 s on very slow screens */
+#define BENCH_TARGET_FPS 60U
 
 void *memcpy(void *dst, const void *src, size_t n);
 
@@ -106,13 +109,27 @@ static void print_rate(uint64_t bytes, uint64_t us, uint32_t color) {
     }
 }
 
-/* Prints " (X.Y ms per frame)" */
-static void print_ms_per_frame(uint64_t us, uint32_t color) {
-    console_print("  (", COLOR_MUTED);
+/* Prints a duration in microseconds as "X.Y ms" */
+static void print_ms(uint64_t us, uint32_t color) {
     console_print_uint(us / 1000U, color);
     console_putc('.', color);
     console_print_uint((us % 1000U) / 100U, color);
-    console_print(" ms/frame)", COLOR_MUTED);
+    console_print(" ms", color);
+}
+
+/* Frames per second if one frame costs 'us' microseconds */
+static uint64_t fps_of(uint64_t us) {
+    return 1000000U / (us ? us : 1U);
+}
+
+/* Prints "  (X.Y ms/frame, N FPS)" for a copy that costs 'copy_us' on top of
+ * the back buffer clear 'fill_us' */
+static void print_frame_cost(uint64_t copy_us, uint64_t fill_us, uint32_t color) {
+    console_print("  (", COLOR_MUTED);
+    print_ms(copy_us, color);
+    console_print(", ", COLOR_MUTED);
+    console_print_uint(fps_of(copy_us + fill_us), color);
+    console_print(" FPS)", COLOR_MUTED);
 }
 
 /* Times video_present_with(method) over several frames. Returns the average
@@ -131,6 +148,22 @@ static uint64_t bench_present(PresentMethod method) {
         if (t1 - start > BENCH_MAX_US) break;
     }
     return n ? total / n : 0;
+}
+
+/* Time to clear the whole back buffer once (what a frame costs before the copy) */
+static uint64_t bench_fill(void) {
+    uint32_t *buf = video_backbuffer();
+    uint32_t pixels = video_width() * video_height();
+    uint64_t total = 0;
+    uint32_t f, i;
+
+    for (f = 0; f < BENCH_FRAMES; f++) {
+        uint32_t color = 0x00010101U * (f * 4U);   /* slow grey ramp, no flashing */
+        uint64_t t0 = time_now_us();
+        for (i = 0; i < pixels; i++) buf[i] = color;
+        total += time_now_us() - t0;
+    }
+    return total / BENCH_FRAMES;
 }
 
 /* Reference speed: plain RAM to RAM copy of half of the back buffer */
@@ -155,20 +188,22 @@ static void cmd_bench(void) {
     uint32_t pixels = video_width() * video_height();
     uint64_t frame_bytes = (uint64_t)pixels * 4U;
     uint64_t ram_bytes = 0;
-    uint64_t ram_us, rep_us, nt_us;
+    uint64_t fill_us, ram_us, rep_us, nt_us, best_us, fps;
     uint32_t i;
 
     console_print("--- Display Benchmark ---\n", COLOR_TITLE);
 
+    time_now_us();                              /* first call calibrates the timer */
+    fill_us = bench_fill();
+
     /* Varied content, so nothing can be optimised away by the hardware */
     for (i = 0; i < pixels; i++) buf[i] = 0x00010101U * ((i >> 10) & 0xFFU);
 
-    time_now_us();                              /* first call calibrates the timer */
     ram_us = bench_ram(&ram_bytes);
     rep_us = bench_present(PRESENT_REP_MOVSQ);
     nt_us  = bench_present(PRESENT_NONTEMPORAL);
 
-    if (rep_us == 0 && nt_us == 0) {
+    if (fill_us + rep_us + nt_us == 0) {
         console_print("Timer unavailable\n", COLOR_ERROR);
         return;
     }
@@ -181,22 +216,55 @@ static void cmd_bench(void) {
     console_print_uint(frame_bytes / 1024U, COLOR_VALUE);
     console_print(" KiB/frame)\n", COLOR_MUTED);
 
+    console_print("Back buffer clear : ", COLOR_LABEL);
+    print_ms(fill_us, COLOR_VALUE);
+    console_putc('\n', COLOR_TEXT);
+
     console_print("RAM -> RAM        : ", COLOR_LABEL);
     print_rate(ram_bytes, ram_us, COLOR_VALUE);
     console_putc('\n', COLOR_TEXT);
 
     console_print("Screen, rep movsq : ", COLOR_LABEL);
     print_rate(frame_bytes, rep_us, COLOR_VALUE);
-    print_ms_per_frame(rep_us, COLOR_VALUE);
+    print_frame_cost(rep_us, fill_us, COLOR_VALUE);
     console_putc('\n', COLOR_TEXT);
 
     console_print("Screen, streaming : ", COLOR_LABEL);
     print_rate(frame_bytes, nt_us, COLOR_VALUE);
-    print_ms_per_frame(nt_us, COLOR_VALUE);
+    print_frame_cost(nt_us, fill_us, COLOR_VALUE);
     console_putc('\n', COLOR_TEXT);
+
+    /* A frame costs "clear + copy": report the best of the two copy methods */
+    best_us = (nt_us && (nt_us < rep_us || rep_us == 0)) ? nt_us : rep_us;
+    fps = fps_of(fill_us + best_us);
+
+    console_print("Max frame rate    : ", COLOR_LABEL);
+    console_print_uint(fps, COLOR_VALUE);
+    console_print(" FPS\n", COLOR_VALUE);
+
+    console_print("Result            : ", COLOR_LABEL);
+    if (fps >= BENCH_TARGET_FPS) {
+        console_print("OK (60 FPS reached)\n", COLOR_VALUE);
+    } else {
+        console_print("SLOW (below 60 FPS)\n", COLOR_ERROR);
+    }
 
     console_print("Framebuffer memory:\n", COLOR_LABEL);
     console_print(video_memtype_report(), COLOR_TEXT);
+}
+
+/* "wc on" / "wc off": switch the framebuffer to write-combining and back, so
+ * that "bench" can be run before and after. */
+static void cmd_wc(int enable) {
+    const char *msg = video_set_wc(enable);
+    int ok = (msg[0] == 'O' && msg[1] == 'K');
+
+    /* "Write-combining is already active / not active" is information, not an error */
+    console_print(msg, ok ? COLOR_VALUE : (msg[0] == 'W' ? COLOR_MUTED : COLOR_ERROR));
+    console_putc('\n', COLOR_TEXT);
+    if (ok && enable) {
+        console_print("Run \"memtype\" then \"bench\" to compare.\n", COLOR_MUTED);
+    }
 }
 
 static void cmd_memtype(void) {
@@ -217,9 +285,14 @@ int shell_execute_command(const char *cmd) {
         cmd_bench();
     } else if (str_eq(cmd, "memtype")) {
         cmd_memtype();
+    } else if (str_eq(cmd, "wc on")) {
+        cmd_wc(1);
+    } else if (str_eq(cmd, "wc off")) {
+        cmd_wc(0);
     } else if (str_eq(cmd, "reboot")) {
         console_print("Rebooting system...\n", COLOR_ERROR);
         flush_frame();
+        video_shutdown();
         system_reboot();
     } else if (str_eq(cmd, "exit")) {
         console_print("Returning to firmware setup...\n", COLOR_WARNING);

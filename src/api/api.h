@@ -30,6 +30,23 @@ typedef enum {
 void        video_present_with(PresentMethod method);
 /* Multi-line report: how the CPU maps the framebuffer (UC / WC / WB...) */
 const char *video_memtype_report(void);
+/* Maps the framebuffer write-combining (1) or restores it (0). Returns a
+ * status line: "OK..." on success, "Refused..." / "Failed..." otherwise. */
+const char *video_set_wc(int enable);
+
+/* video_init() tries to enable write-combining by itself. If a safety check
+ * refuses, the framebuffer stays uncached (it works, only slowly).
+ * video_wc_active() tells which case it is, video_wc_status() says why. */
+int         video_wc_active(void);
+const char *video_wc_status(void);
+
+/* Measures how fast the back buffer reaches the screen, in MB/s (average of
+ * several copies). Clears the back buffer to black. */
+uint32_t    video_measure_mbs(void);
+
+/* Gives the framebuffer back to the firmware as it was found. Call it before
+ * leaving the application (exit, reboot). Safe to call at any time. */
+void        video_shutdown(void);
 
 /* --- Input ------------------------------------------------------------- */
 /* Reads pending key presses into the platform queue. Call once per frame. */

@@ -23,6 +23,10 @@ static EFI_BOOT_SERVICES *g_bs = NULL;
 void platform_uefi_init(EFI_SYSTEM_TABLE *st) {
     g_st = st;
     g_bs = st->BootServices;
+
+    /* The firmware arms a ~5 minute watchdog and resets the machine when the
+     * application neither exits nor calls ExitBootServices. Disable it. */
+    g_bs->SetWatchdogTimer(0, 0, 0, NULL);
 }
 
 /* ------------------------------------------------------------------ display */

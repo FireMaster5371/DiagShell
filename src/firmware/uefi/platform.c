@@ -15,12 +15,18 @@
 #include "drivers/input/usb_ehci.h"
 #include "drivers/audio/audio.h"
 
+void *memset(void *dst, int value, size_t n);
+
 static uint32_t *g_backbuffer = NULL;
 static uint32_t *g_fb = NULL;      /* Linear framebuffer from the display driver */
 static uint32_t  g_fb_w = 0;
 static uint32_t  g_fb_h = 0;
 static uint32_t  g_fb_stride = 0;  /* In pixels */
 static int       g_fb_swap_rb = 0; /* 1 if pixels are RGB instead of BGR */
+
+/* Write-combining state (see video_set_wc) */
+static int       g_wc_active = 0;
+static char      g_wc_msg[96] = "not tried";
 
 /* Key queue filled by input_poll() */
 #define KEY_QUEUE_SIZE 64U
@@ -46,6 +52,10 @@ int video_init(void) {
     /* Back buffer in RAM, same size as the screen: one linear copy per frame */
     g_backbuffer = (uint32_t *)drv_system_alloc_pages((uint64_t)g_fb_w * g_fb_h * 4U);
     if (!g_backbuffer) return 0;
+
+    /* Try write-combining first: the clear below and every later copy are then
+     * fast. If a safety check refuses, the screen simply stays uncached. */
+    (void)video_set_wc(1);
 
     /* Clear the whole screen once (borders stay black) */
     for (y = 0; y < g_fb_h; y++) {
@@ -150,6 +160,63 @@ const char *video_memtype_report(void) {
     return memtype_report((uint64_t)(uintptr_t)g_fb);
 }
 
+const char *video_set_wc(int enable) {
+    uint64_t size = (uint64_t)g_fb_stride * g_fb_h * 4U;
+    const char *msg = memtype_set_wc((uint64_t)(uintptr_t)g_fb, size, enable);
+    uint32_t i;
+
+    /* memtype reuses its message buffer: keep our own copy of the last status */
+    for (i = 0; msg[i] && i < sizeof(g_wc_msg) - 1U; i++) g_wc_msg[i] = msg[i];
+    g_wc_msg[i] = '\0';
+
+    if (msg[0] == 'O' && msg[1] == 'K') {
+        g_wc_active = enable ? 1 : 0;
+    }
+    return g_wc_msg;
+}
+
+int video_wc_active(void) {
+    return g_wc_active;
+}
+
+const char *video_wc_status(void) {
+    return g_wc_msg;
+}
+
+void video_shutdown(void) {
+    if (g_wc_active) {
+        (void)video_set_wc(0);
+    }
+}
+
+#define MEASURE_FRAMES    8U
+#define MEASURE_MAX_US    1000000U   /* stop after 1 s when the screen is very slow */
+
+uint32_t video_measure_mbs(void) {
+    uint64_t bytes = (uint64_t)g_fb_w * g_fb_h * 4U;
+    uint64_t total = 0;
+    uint64_t start;
+    uint32_t n = 0;
+
+    if (!g_backbuffer || bytes == 0) return 0;
+
+    memset(g_backbuffer, 0, (size_t)bytes);       /* black frames: nothing visible */
+    (void)drv_system_time_us();                   /* first call calibrates the clock */
+    video_present();                              /* warm-up copy, not timed */
+
+    start = drv_system_time_us();
+    while (n < MEASURE_FRAMES) {
+        uint64_t t0 = drv_system_time_us();
+        video_present();
+        uint64_t t1 = drv_system_time_us();
+        total += t1 - t0;
+        n++;
+        if (t1 - start > MEASURE_MAX_US) break;
+    }
+    /* 1 byte per microsecond = 1 MB/s */
+    return total ? (uint32_t)((bytes * n) / total) : 0;
+}
+
 /* ------------------------------------------------------------------ input */
 
 static void key_push(char c) {
@@ -175,8 +242,36 @@ int input_pop_char(char *out) {
 
 /* ------------------------------------------------------------------- time */
 
+/* One frame every 16667 us (60 Hz), whatever the time spent drawing: the
+ * wait runs up to a deadline, not for a fixed duration. */
+#define FRAME_US 16667U
+
+static uint64_t g_next_frame_us = 0;
+static int      g_frame_clock_started = 0;
+
 void time_wait_frame(void) {
-    drv_system_stall_us(16667U);   /* 60 Hz */
+    uint64_t now = drv_system_time_us();
+
+    if (!g_frame_clock_started) {
+        g_frame_clock_started = 1;
+        g_next_frame_us = now;
+    }
+    g_next_frame_us += FRAME_US;
+
+    if (now >= g_next_frame_us) {
+        /* Late. Do not wait; if we are more than a frame behind (a long
+         * command, a slow screen), restart the schedule instead of running
+         * several frames back to back to catch up. */
+        if (now - g_next_frame_us >= FRAME_US) {
+            g_next_frame_us = now;
+        }
+        return;
+    }
+
+    while ((now = drv_system_time_us()) < g_next_frame_us) {
+        uint64_t left = g_next_frame_us - now;
+        drv_system_stall_us(left > 1000U ? 1000U : (uint32_t)left);
+    }
 }
 
 uint64_t time_now_us(void) {
