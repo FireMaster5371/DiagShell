@@ -19,9 +19,9 @@
 #define COLOR_MUTED   0x00AAAAAAU
 #define CMD_MAX       78
 #define BLINK_FRAMES  30U
-#define BOOT_WAIT_US    3000000U /* boot log stays visible before the black screen */
-#define BLACK_SCREEN_US  500000U /* black screen between boot log and shell */
-#define BOOT_GOP_PAUSE_US  1000000U /* pause after the GOP line, so it can be read */
+#define BOOT_WAIT_US    3000000U    /* boot log stays visible before the black screen */
+#define BLACK_SCREEN_US  500000U    /* black screen between boot log and shell */
+#define BOOT_FB_PAUSE_US  1000000U /* pause after the Framebuffer line, so it can be read */
 #define BOOT_ACPI_PAUSE_US 1000000U /* pause after the ACPI line, so it can be read */
 #define SCREEN_MIN_MBS     600U     /* below this the screen copy is too slow */
 #define SCREEN_GOOD_MBS   2000U     /* comfortable speed for a game */
@@ -117,8 +117,7 @@ static void show_boot_screen(void) {
 
     system_get_info(&si);
     boot_line(COLOR_OK, " OK ", "GOP FRAMEBUFFER READY");
-    time_udelay(BOOT_GOP_PAUSE_US);
-    show_screen_speed(screen_mbs);
+
 
     if (si.acpi_rsdp) {
         boot_line(COLOR_OK, " OK ", "ACPI RSDP FOUND");
@@ -126,6 +125,9 @@ static void show_boot_screen(void) {
         boot_line(COLOR_FAIL, "FAIL", "ACPI RSDP NOT FOUND");
     }
     time_udelay(BOOT_ACPI_PAUSE_US);
+
+    time_udelay(BOOT_FB_PAUSE_US);
+    show_screen_speed(screen_mbs);
 
     if (usb_xhci_present()) {
         boot_line(COLOR_OK, " OK ", "USB 3.0 XHCI CONTROLLER DETECTED");
