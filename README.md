@@ -1,4 +1,4 @@
-# DiagShell 
+# DiagSuite
 
 A bare-metal engine that boots from UEFI firmware, without any third-party
 operating system (neither Windows nor Linux), and manages the hardware it
